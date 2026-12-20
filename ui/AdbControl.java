@@ -70,6 +70,9 @@ public final class AdbControl extends Activity {
     private String displayedLog = "";
     private Button start;
     private Button stop;
+    private Button rootMode;
+    private Button bootMode;
+    private boolean optRoot, optBoot;
     private volatile boolean closed;
     private boolean busy;
 
@@ -78,7 +81,7 @@ public final class AdbControl extends Activity {
         root = new File("/data/nemesis/apps/" + ID);
         handler = new Handler(Looper.getMainLooper());
         windows = (WindowManager)getSystemService(Context.WINDOW_SERVICE);
-        if (windows == null) { finish(); return; }
+        if (windows == null) { leave(); return; }
         setContentView(buildView(this));
     }
     @Override protected void onResume() {
@@ -125,10 +128,10 @@ public final class AdbControl extends Activity {
 
         LinearLayout heading = new LinearLayout(context);
         heading.setOrientation(LinearLayout.HORIZONTAL);
-        TextView title = text(context, "동글 ADB · 실시간 모니터", compact ? 20 : 25, Color.WHITE);
+        TextView title = text(context, "무선 ADB · 실시간 모니터", compact ? 20 : 25, Color.WHITE);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         heading.addView(title, new LinearLayout.LayoutParams(0, compact ? -1 : -2, 1));
-        TextView endpoint = text(context, "192.168.43.1:5555", compact ? 20 : 23, 0xFF8DD8FF);
+        TextView endpoint = text(context, "192.168.0.1:5555", compact ? 20 : 23, 0xFF8DD8FF);
         endpoint.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         heading.addView(endpoint, new LinearLayout.LayoutParams(-2, compact ? -1 : -2));
         addRow(card, heading, context, layout.headingHeight);
@@ -172,11 +175,14 @@ public final class AdbControl extends Activity {
         stop = button(context, "정지", 0xFF923C46);
         scrollMode = button(context, "자동 스크롤 켜짐", 0xFF285674);
         Button wifi = button(context, "Wi-Fi 접속 정보", 0xFF285674);
-        Button[] all = {start, stop, wifi, scrollMode};
+        rootMode = button(context, "루트 셸 꺼짐", 0xFF38516C);
+        bootMode = button(context, "부팅 시작 꺼짐", 0xFF38516C);
+        Button[] all = {start, stop, rootMode, bootMode, wifi, scrollMode};
         for (int i = 0; i < all.length; i++) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(context, layout.buttonHeight), 1);
             if (i != 0) lp.leftMargin = dp(context, compact ? 6 : 10);
-            if (compact) { all[i].setTextSize(20); all[i].setPadding(0, 0, 0, 0); }
+            if (compact) { all[i].setTextSize(18); all[i].setPadding(0, 0, 0, 0); }
+            all[i].setSingleLine(true);
             buttons.addView(all[i], lp);
         }
         if (compact) {
@@ -191,6 +197,13 @@ public final class AdbControl extends Activity {
         });
         bindAction(stop, "stop", new Runnable() {
             public void run() { runAction("stop", true); }
+        });
+        // The options are kept by control.sh; the labels follow what its status reports.
+        bindAction(rootMode, "option-root", new Runnable() {
+            public void run() { runAction("option root " + (optRoot ? "off" : "on"), true); }
+        });
+        bindAction(bootMode, "option-boot", new Runnable() {
+            public void run() { runAction("option boot " + (optBoot ? "off" : "on"), true); }
         });
         final Context wifiContext = context;
         bindAction(wifi, "wifi-information", new Runnable() {
@@ -219,7 +232,7 @@ public final class AdbControl extends Activity {
         dismissWifiInfo();
         Thread worker = new Thread(new Runnable() { public void run() {
             WifiInfo value = null; String description;
-            try { value=WifiInfo.load(); description="CarPlay 연결 전에도 확인할 수 있습니다. 접속하려면 동글 핫스팟이 켜져 있어야 합니다."; }
+            try { value=WifiInfo.load(); description="PC를 이 차량 Wi-Fi에 연결한 뒤 무선 ADB를 사용하세요."; }
             catch (WifiInfo.Unavailable unavailable) { description=unavailable.userMessage(); }
             final WifiInfo loaded=value; final String message=description;
             handler.post(new Runnable() { public void run() {
@@ -502,14 +515,17 @@ public final class AdbControl extends Activity {
 
     private void runAction(final String action, boolean announce) {
         if (closed || busy) return;
-        if (!"start".equals(action) && !"stop".equals(action) && !"status".equals(action)) return;
+        if (!allowedAction(action)) return;
         busy = true;
         try {
             start.setEnabled(false);
             stop.setEnabled(false);
+            rootMode.setEnabled(false);
+            bootMode.setEnabled(false);
             if (announce) status.setText("start".equals(action)
                 ? "ADB를 시작하고 있습니다. 잠시 기다려 주세요."
-                : "ADB를 정지하고 있습니다. 잠시 기다려 주세요.");
+                : "stop".equals(action) ? "ADB를 정지하고 있습니다. 잠시 기다려 주세요."
+                : "설정을 바꾸고 있습니다.");
             Thread worker = new Thread(new Runnable() {
                 public void run() {
                     final Result result = executeSafely(action);
@@ -521,6 +537,8 @@ public final class AdbControl extends Activity {
                                 render(result);
                                 start.setEnabled(true);
                                 stop.setEnabled(true);
+                                rootMode.setEnabled(true);
+                                bootMode.setEnabled(true);
                             } catch (Throwable error) { showUiError("result " + action, error); }
                         }
                     });
@@ -532,6 +550,13 @@ public final class AdbControl extends Activity {
             busy = false;
             showUiError("start action " + action, error);
         }
+    }
+
+    /** The only words that ever reach control.sh from this screen. */
+    static boolean allowedAction(String action) {
+        return "start".equals(action) || "stop".equals(action) || "status".equals(action)
+            || "option root on".equals(action) || "option root off".equals(action)
+            || "option boot on".equals(action) || "option boot off".equals(action);
     }
 
     private Result executeSafely(String action) {
@@ -610,7 +635,16 @@ public final class AdbControl extends Activity {
             : value.connected() ? 0xFF93E5CF : 0xFFE5EDF5);
         String summary = result.error.length() == 0 ? value.notice : result.error;
         if (value.detail.length() != 0) summary += (summary.length() == 0 ? "" : "  ·  ") + value.detail;
+        String modeNote = value.modeNote();
+        if (modeNote.length() != 0) summary = modeNote + (summary.length() == 0 ? "" : "  ·  " + summary);
         if (summary.length() == 0) summary = "2초마다 갱신 · PC 연결됨은 ADB 인증 완료 상태입니다.";
+        if (value.optionsKnown) {
+            optRoot = value.optRoot; optBoot = value.optBoot;
+            rootMode.setText(optRoot ? "루트 셸 켜짐" : "루트 셸 꺼짐");
+            rootMode.setBackgroundColor(optRoot ? 0xFF285674 : 0xFF38516C);
+            bootMode.setText(optBoot ? "부팅 시작 켜짐" : "부팅 시작 꺼짐");
+            bootMode.setBackgroundColor(optBoot ? 0xFF285674 : 0xFF38516C);
+        }
         detail.setText(summary);
         received.setText(compact ? "수신 PC→차량 · " + bytes(value.rxBytes) + " · " + count(value.rxPackets) + " 패킷"
             : "수신 RX  " + bytes(value.rxBytes) + "  ·  " + count(value.rxPackets) + " 패킷\nPC → 차량");
@@ -660,18 +694,32 @@ public final class AdbControl extends Activity {
         String state = "UNKNOWN", client = "UNKNOWN", detail = "", notice = "", log = "";
         long rxBytes = -1, txBytes = -1, rxPackets = -1, txPackets = -1;
 
+        boolean optRoot, optBoot, rootShell, optionsKnown;
+
         boolean connected() { return "LISTENING".equals(state) && "CONNECTED".equals(client); }
+
+        /** What the running ADB serves, and whether the root option still waits for a restart. */
+        String modeNote() {
+            if (!optionsKnown || !"LISTENING".equals(state)) return "";
+            if (optRoot != rootShell) return rootShell
+                ? "지금은 루트 셸 · 정지 후 다시 시작하면 일반 셸로 바뀝니다"
+                : "지금은 일반 셸 · 정지 후 다시 시작하면 루트 셸로 바뀝니다";
+            return rootShell ? "루트 셸로 실행 중" : "";
+        }
 
         String headline() {
             if (connected()) return "PC 연결됨 · ADB 인증 완료";
             if ("LISTENING".equals(state)) return "WAITING".equals(client)
                 ? "ADB 실행 중 · PC 연결 대기" : "ADB 실행 중 · 연결 상태 확인 불가";
-            if ("WAIT_DONGLE".equals(state)) return "Wi-Fi 동글 연결 대기";
+            if ("WAIT_DONGLE".equals(state)) {
+                if ("AMBIGUOUS_AP".equals(detail)) return "차량 Wi-Fi가 여러 개 감지되어 ADB 연결 대기 중";
+                return "CarPlay 또는 Android Auto Wi-Fi 대기";
+            }
             if ("STOPPED".equals(state) || "RECOVERED".equals(state)) return "ADB 정지됨";
             if ("STARTING".equals(state)) return "ADB 시작 중";
             if ("STOPPING".equals(state)) return "ADB 정지 중";
-            if ("DONGLE_REMOVED".equals(state)) return "ADB 정지됨 · 동글 연결 끊김";
-            if ("DONGLE_TIMEOUT".equals(state)) return "ADB 정지됨 · 동글 대기 시간 초과";
+            if ("DONGLE_REMOVED".equals(state) || "AP_ENDED".equals(state)) return "ADB 정지됨 · 폰 프로젝션 Wi-Fi 연결 끊김";
+            if ("DONGLE_TIMEOUT".equals(state)) return "ADB 정지됨 · 폰 프로젝션 Wi-Fi 대기 시간 초과";
             if ("WAIT_IP".equals(state)) return "Wi-Fi 연결 주소 대기";
             return "ADB 상태: " + state;
         }
@@ -710,6 +758,9 @@ public final class AdbControl extends Activity {
                     String key = line.substring(0, separator), value = line.substring(separator + 1);
                     if ("STATE".equals(key) && code(value)) result.state = value;
                     else if ("DETAIL".equals(key) && code(value)) result.detail = value;
+                    else if ("OPT_ROOT".equals(key) && flag(value)) { result.optRoot = "1".equals(value); result.optionsKnown = true; }
+                    else if ("OPT_BOOT".equals(key) && flag(value)) { result.optBoot = "1".equals(value); result.optionsKnown = true; }
+                    else if ("ROOT_SHELL".equals(key) && flag(value)) result.rootShell = "1".equals(value);
                     else if ("CLIENT".equals(key)) {
                         if ("CONNECTED".equals(value) || "WAITING".equals(value)
                             || "UNKNOWN".equals(value) || "STOPPED".equals(value)) result.client = value;
@@ -728,6 +779,7 @@ public final class AdbControl extends Activity {
         }
 
         private static boolean code(String text) { return text.matches("[A-Z][A-Z0-9_]{0,63}"); }
+        private static boolean flag(String text) { return "0".equals(text) || "1".equals(text); }
         private static long number(String text) {
             if (!text.matches("[0-9]{1,19}")) return -1;
             try { return Long.parseLong(text); } catch (NumberFormatException invalid) { return -1; }
@@ -769,6 +821,17 @@ public final class AdbControl extends Activity {
         closed=true;
         dismissWifiInfo();
         if(handler!=null)handler.removeCallbacks(poll);
-        finish();
+        leave();
+    }
+    @Override public void onBackPressed() { leave(); }
+    /* Without GET_TASKS this firmware's finishActivity() throws SecurityException. */
+    private void leave() {
+        try { finish(); return; } catch (SecurityException ignored) {}
+        try { if (moveTaskToBack(true)) return; } catch (SecurityException ignored) {}
+        try {
+            startActivity(new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (RuntimeException ignored) {}
     }
 }

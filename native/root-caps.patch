@@ -1,0 +1,30 @@
+--- a/adb/adb.c
++++ b/adb/adb.c
+@@ -37,6 +37,7 @@
+ 
+ #if !ADB_HOST
+ #include <cutils/properties.h>
++#include <sys/system_properties.h>
+ #include <private/android_filesystem_config.h>
+ #include <sys/capability.h>
+ #include <linux/prctl.h>
+@@ -1180,13 +1181,14 @@
+ #if !ADB_HOST
+ 
+ static void drop_capabilities_bounding_set_if_needed() {
+-#ifdef ALLOW_ADBD_ROOT
+-    char value[PROPERTY_VALUE_MAX];
+-    property_get("ro.debuggable", value, "");
+-    if (strcmp(value, "1") == 0) {
++    /* NEEV: match the head unit's own adbd. This firmware sets ro.debuggable=1,
++     * so stock adbd keeps the full bounding set and a setuid-root
++     * `nemesis root` from the shell gets full root. Still uid 2000 here.
++     * Read bionic directly: this build's libcutils property_get reads PROP_* env. */
++    char value[PROP_VALUE_MAX];
++    if (__system_property_get("ro.debuggable", value) > 0 && strcmp(value, "1") == 0) {
+         return;
+     }
+-#endif
+     int i;
+     for (i = 0; prctl(PR_CAPBSET_READ, i, 0, 0, 0) >= 0; i++) {
+         if (i == CAP_SETUID || i == CAP_SETGID) {

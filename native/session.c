@@ -35,14 +35,21 @@ static void require_worker(void) {
     }
 }
 
-/* Bind as root, but listen and accept only after upstream drops to AID_SHELL. */
+int neev_root_shell(void) {
+    const char *mode = getenv("NEEV_ADB_ROOT");
+    return mode && strcmp(mode, "1") == 0;
+}
+
+/* Bind as root, but listen and accept only after upstream drops to AID_SHELL
+ * (or, with the root shell option, after it decided to stay root). */
 void neev_prepare(const char *iface, const char *key_file) {
     require_worker();
     neev_monitor_init(0);
     struct ifreq query = {0};
     size_t length = strlen(iface);
-    if (length <= 6 || length > 9 || strncmp(iface, "rtwlan", 6) != 0 ||
-            strspn(iface + 6, "0123456789") != length - 6) {
+    int usb_wlan = length > 6 && length <= 9 && strncmp(iface, "rtwlan", 6) == 0 &&
+            strspn(iface + 6, "0123456789") == length - 6;
+    if (strcmp(iface, "wlan0") != 0 && !usb_wlan) {
         fprintf(stderr, "Invalid WLAN interface\n");
         exit(1);
     }
@@ -60,7 +67,8 @@ void neev_prepare(const char *iface, const char *key_file) {
     struct sockaddr_in *address = (struct sockaddr_in *)&query.ifr_addr;
     if (ioctl(server_fd, SIOCGIFADDR, &query) != 0 ||
             address->sin_family != AF_INET ||
-            address->sin_addr.s_addr != inet_addr("192.168.43.1")) {
+            (address->sin_addr.s_addr != inet_addr("192.168.43.1") &&
+             address->sin_addr.s_addr != inet_addr("192.168.0.1"))) {
         fprintf(stderr, "Dongle address unavailable\n");
         exit(1);
     }
@@ -98,10 +106,12 @@ static void *accept_clients(void *arg) {
 void neev_accept_clients(void) {
     adb_thread_t thread;
     require_worker();
-    if (getuid() != 2000 || geteuid() != 2000 || getgid() != 2000 ||
+    /* Exactly the uid the chosen mode calls for, never something in between. */
+    uid_t want = neev_root_shell() ? 0 : 2000;
+    if (getuid() != want || geteuid() != want || getgid() != want ||
             listen(server_fd, 4) < 0 ||
             adb_thread_create(&thread, accept_clients, NULL)) {
-        fprintf(stderr, "Unable to listen as shell uid 2000\n");
+        fprintf(stderr, "Unable to listen as shell uid %d\n", (int)want);
         exit(1);
     }
     neev_monitor_start();

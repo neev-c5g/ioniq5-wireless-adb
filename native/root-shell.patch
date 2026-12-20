@@ -1,0 +1,16 @@
+--- a/adb/adb.c	2026-12-20 21:47:07
++++ b/adb/adb.c	2026-12-20 21:47:27
+@@ -1287,7 +1287,12 @@
+ 
+     /* don't listen on a port (default 5037) if running in secure mode */
+     /* don't run as root if we are running in secure mode */
+-    if (should_drop_privileges()) {
++    if (neev_root_shell()) {
++        /* NEEV: the owner's "root shell" option. adbd stays root, so shells, push and pull
++         * are root. Still only the pinned host key gets in, and no local smartsocket
++         * listener is opened (the else branch below would open one). */
++        D("Root shell mode\n");
++    } else if (should_drop_privileges()) {
+         drop_capabilities_bounding_set_if_needed();
+ 
+         /* add extra groups:

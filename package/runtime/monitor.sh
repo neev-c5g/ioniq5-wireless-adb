@@ -24,7 +24,8 @@ same_daemon() {
 listener_owned() {
     local sl addr peer st queue timer retr uid timeout inode rest fd
     while read -r sl addr peer st queue timer retr uid timeout inode rest; do
-        [ "$addr" = 012BA8C0:15B3 ] && [ "$st" = 0A ] && numeric "$inode" || continue
+        case "$addr" in 012BA8C0:15B3|0100A8C0:15B3) ;; *) continue;; esac
+        [ "$st" = 0A ] && numeric "$inode" || continue
         for fd in /proc/"$PID"/fd/*; do
             points_to "$fd" "socket:[$inode]" && return 0
         done

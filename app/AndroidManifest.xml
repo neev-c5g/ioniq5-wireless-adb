@@ -1,5 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kr.blackr.wirelessadb" android:versionCode="102" android:versionName="1.0.2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kr.blackr.wirelessadb" android:versionCode="117" android:versionName="1.0.17">
     <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="19" />
+    <!-- This firmware's ActivityManager checks getTasks() inside finishActivity(). -->
+    <uses-permission android:name="android.permission.GET_TASKS" />
     <application android:label="무선 ADB" android:icon="@drawable/ic_adb" android:allowBackup="false" android:theme="@android:style/Theme.NoTitleBar">
         <activity android:name="neev.adb.AdbControl" android:label="무선 ADB" android:exported="true" android:launchMode="singleTask">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>

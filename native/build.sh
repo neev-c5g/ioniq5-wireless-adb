@@ -14,6 +14,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp -R "$hmg/third_party/aosp-4.4.4" "$tmp/aosp"
 patch -s -d "$tmp/aosp" -p1 < "$src/session.patch"
+# Keep the full capability bounding set like the stock adbd (ro.debuggable=1).
+patch -s -d "$tmp/aosp" -p1 < "$src/root-caps.patch"
+# Owner option: stay root when the worker sets NEEV_ADB_ROOT=1 (root shells).
+patch -s -d "$tmp/aosp" -p1 < "$src/root-shell.patch"
 # auth.c replaces the framework pairing handler with a pinned-key verifier.
 rm "$tmp/aosp/adb/adb_auth_client.c"
 "$tc/armv7a-linux-androideabi19-clang" -O2 -fPIE -pie -ffunction-sections -fdata-sections \

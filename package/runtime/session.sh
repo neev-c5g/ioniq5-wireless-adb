@@ -7,15 +7,12 @@ STATE=/data/nemesis/blackr-wireless-adb-session
 LIVE=/dev/blackr-wireless-adb-live-$$
 [ "$2" = "$STATE" ] && [ -d "$STATE" ] && [ ! -L "$STATE" ] && cd "$STATE" || exit 2
 PROVIDER=/data/nemesis/apps/blackr.wireless.adb/runtime/provider.jar
-POLICY=/data/nemesis/apps/blackr.wireless.adb/runtime/ap-policy.sh
-[ -f "$POLICY" ] && [ ! -L "$POLICY" ] && . "$POLICY" || exit 2
 BINARY=$STATE/neev-adbd
 CHILD=0
 PID=
 BORN=
 GUARD_PID=
 GUARD_BORN=
-AP_PID=
 BOOT=$(cat /proc/sys/kernel/random/boot_id) || exit 2
 
 detail() { echo "$1" > detail.tmp && mv detail.tmp detail; }
@@ -24,6 +21,7 @@ report() {
     case "$1" in WAIT_DONGLE|DONGLE_TIMEOUT) ;; *) detail "$1";; esac
 }
 notice() {
+    [ ! -f quiet ] || return 0
     am broadcast -a com.hkmc.intent.action.TOAST -e com.hkmc.intent.extra.TOAST_MESSAGE "$1" --ez com.hkmc.intent.extra.TOAST_POPUPSHOWING true >/dev/null 2>&1 || :
 }
 uptime_s() {
@@ -37,7 +35,7 @@ born() {
     # /proc/PID/stat's comm in parentheses may contain spaces. Trim it before indexing.
     stat=${stat##*) }
     set -- $stat
-    [ "$#" -ge 20 ] && echo "${20}"
+    [ "$#" -ge 20 ] && [ "$1" != Z ] && echo "${20}"
 }
 # Old toolbox builds differ in readlink availability; ls from this firmware prints " -> target".
 points_to() {
@@ -74,17 +72,13 @@ stop_owned() {
 }
 finish() {
     [ -z "$GUARD_PID" ] || stop_guard
-    if [ -n "$AP_PID" ]; then
-        kill "$AP_PID" 2>/dev/null || :
-        wait "$AP_PID" 2>/dev/null || :
-        AP_PID=
-    fi
     if ! stop_owned; then report STOP_FAILED; exit 1; fi
     if [ "$CHILD" = 1 ] && [ -n "$PID" ]; then wait "$PID" 2>/dev/null || :; fi
     [ ! -L "$LIVE" ] && rm -f "$LIVE/commands" 2>/dev/null
     rmdir "$LIVE" 2>/dev/null || :
     report "$1" && echo 1 > done
 }
+
 recover() {
     local saved_boot
     if [ -f daemon.owner ]; then
@@ -138,39 +132,43 @@ guard() {
     GUARD_PID=; GUARD_BORN=
     return "$result"
 }
-ap_addr() { ip -4 addr show dev "$1" 2>/dev/null | grep -Fq 'inet 192.168.43.1/24 '; }
+# the AP gateway: Korea Projection's 192.168.43.1, or the USB Wi-Fi dongle package's 192.168.0.1
+ap_addr() {
+    local shown
+    shown=$(ip -4 addr show dev "$1" 2>/dev/null) || return 1
+    case "$shown" in *'inet 192.168.0.1/24 '*) AP_IP=192.168.0.1; AP_HEX=0100A8C0;; *'inet 192.168.43.1/24 '*) AP_IP=192.168.43.1; AP_HEX=012BA8C0;; *) return 1;; esac
+}
+projection_ready() {
+    CLASSPATH=/data/nemesis/apps/blackr.wireless.adb/runtime/wifi-reader.jar \
+        /system/bin/app_process /system/bin neev.adb.ProjectionReadyMain "$1" >/dev/null 2>&1
+}
 select_ap() {
-    local selected suffix result candidate found=0
-    for candidate in /sys/class/net/rtwlan*; do
-        [ ! -d "$candidate" ] || found=1
+    local candidate name count=0 selected index token extra result
+    for candidate in /sys/class/net/wlan0 /sys/class/net/rtwlan*; do
+        [ -d "$candidate" ] || continue
+        name=${candidate##*/}
+        ap_addr "$name" || continue
+        # An IP address alone could be stale or belong to a client network.
+        # Only bind to the matching live projection AP.
+        projection_ready "$name" || continue
+        count=$((count+1))
+        IFACE=$name
     done
-    [ "$found" = 1 ] || { detail NO_DONGLE; return 1; }
-    guard
-    result=$?
-    case "$result" in
-        0) ;;
-        124) detail GUARD_TIMEOUT; return 1;;
-        *) detail GUARD_FAILED; return 1;;
-    esac
-    selected=$(cat guard.out) || { detail GUARD_FAILED; return 1; }
-    set -- $selected
-    [ "$#" = 3 ] || { detail INVALID_SELECTION; return 1; }
-    IFACE=$1; INDEX=$2; TOKEN=$3
-    suffix=${IFACE#rtwlan}
-    [ "$suffix" != "$IFACE" ] && [ "${#suffix}" -le 3 ] || { detail INVALID_SELECTION; return 1; }
-    case "$suffix" in ''|*[!0-9]*) detail INVALID_SELECTION; return 1;; esac
+    [ "$count" -gt 0 ] || { detail PROJECTION_AP_NOT_READY; return 1; }
+    [ "$count" = 1 ] || { detail AMBIGUOUS_AP; return 1; }
+    if [ "$IFACE" != wlan0 ]; then
+        guard select "$IFACE"; result=$?
+        [ "$result" != 124 ] || { detail GUARD_TIMEOUT; return 1; }
+        [ "$result" = 0 ] || { detail GUARD_FAILED; return 1; }
+        read -r selected index token extra < guard.out || return 1
+        [ "$selected" = "$IFACE" ] && [ -z "$extra" ] || { detail INVALID_SELECTION; return 1; }
+        case "$token" in ''|*[!0-9a-f]*) detail INVALID_SELECTION; return 1;; esac
+        [ "${#token}" = 64 ] && guard check "$IFACE" "$token" || { detail IDENTITY_CHANGED; return 1; }
+    fi
+    read -r INDEX < "/sys/class/net/$IFACE/ifindex" || return 1
     case "$INDEX" in ''|0*|*[!0-9]*) detail INVALID_SELECTION; return 1;; esac
-    case "$TOKEN" in ''|*[!0-9a-f]*) detail INVALID_SELECTION; return 1;; esac
-    [ "${#TOKEN}" = 64 ] || { detail INVALID_SELECTION; return 1; }
-    guard check "$IFACE" "$TOKEN"
-    result=$?
-    case "$result" in
-        0) ;;
-        124) detail GUARD_TIMEOUT; return 1;;
-        *) detail IDENTITY_CHANGED; return 1;;
-    esac
-    ap_addr "$IFACE" || { detail WAIT_AP_ADDRESS; return 1; }
-    return 0
+    [ "$IFACE" = wlan0 ] || [ "$index" = "$INDEX" ] || { detail IDENTITY_CHANGED; return 1; }
+    ap_addr "$IFACE"
 }
 startup_failure() {
     # Return a fixed diagnosis on the next STATUS visit without exporting raw vehicle logs.
@@ -190,9 +188,9 @@ startup_failure() {
 }
 listener_owned() {
     local sl addr peer st queue timer retr uid timeout inode rest fd
-    # 192.168.43.1:5555, TCP_LISTEN. There may also be an unrelated socket.
+    # the AP address:5555, TCP_LISTEN. There may also be an unrelated socket.
     while read -r sl addr peer st queue timer retr uid timeout inode rest; do
-        [ "$addr" = '012BA8C0:15B3' ] && [ "$st" = 0A ] && [ -n "$inode" ] || continue
+        [ "$addr" = "$AP_HEX:15B3" ] && [ "$st" = 0A ] && [ -n "$inode" ] || continue
         for fd in /proc/"$PID"/fd/*; do
             points_to "$fd" "socket:[$inode]" && return 0
         done
@@ -207,45 +205,16 @@ if [ ! -r "$PROVIDER" ] || [ ! -s mac.pub ] || [ ! -x "$BINARY" ] || ! . ./daemo
 fi
 detail NO_DONGLE && report WAIT_DONGLE && echo 1 > READY || exit 1
 start=$(uptime_s) || exit 1
-# Reuse an already running AP first, whether it is CarPlay or another owner.
-if select_ap; then
-    echo EXISTING > ap-mode
-else
-    echo WAIT > ap-mode
-fi
 until select_ap; do
-    if [ -z "$AP_PID" ] && ! carplay_claims_radio; then
-        # Never take over an interface that already has an IPv4 address.
-        busy=0
-        for net in /sys/class/net/rtwlan*; do
-            [ -d "$net" ] || continue
-            if ip -4 addr show dev "${net##*/}" 2>/dev/null | grep -q 'inet '; then busy=1; fi
-        done
-        if [ "$busy" = 0 ]; then
-            own=/data/nemesis/blackr-wireless-adb-ap
-            if [ ! -L "$own" ] && [ ! -L "$own/config" ] && mkdir -p "$own/config" && chmod 700 "$own" "$own/config" &&
-                CLASSPATH=/data/nemesis/apps/blackr.wireless.adb/runtime/wifi-reader.jar /system/bin/app_process /system/bin neev.adb.ApConfigMain; then
-                echo OWN > ap-mode
-                export ADB_OWNER_PID=$$
-                ADB_OWNER_BORN=$(born $$) && export ADB_OWNER_BORN
-                /system/bin/sh /data/nemesis/apps/blackr.wireless.adb/runtime/ap/service.sh > ap-worker.log 2>&1 &
-                AP_PID=$!
-            else detail AP_CONFIG_FAILED; fi
-        else detail EXISTING_AP_CONFLICT; fi
-    fi
-    if [ -n "$AP_PID" ] && ! kill -0 "$AP_PID" 2>/dev/null; then
-        wait "$AP_PID" 2>/dev/null || :
-        AP_PID=
-        detail AP_START_FAILED
-        finish AP_START_FAILED; exit 1
-    fi
     [ ! -f stop ] || { finish STOPPED; exit 0; }
     now=$(uptime_s) || { finish CLOCK_FAILED; exit 1; }
-    [ $((now-start)) -lt 240 ] || { finish DONGLE_TIMEOUT; notice '무선 ADB 종료: 동글 핫스팟을 확인하세요'; exit 1; }
+    [ $((now-start)) -lt 240 ] || { finish DONGLE_TIMEOUT; notice '무선 ADB 종료: 폰 프로젝션 Wi-Fi를 확인해 주세요'; exit 1; }
     sleep 2
 done
 [ ! -f stop ] || { finish STOPPED; exit 0; }
 export NEEV_ADB_WORKER_PID=$$
+# The owner's root shell option, copied in by control.sh at start. The daemon then stays root.
+[ "$(cat root.mode 2>/dev/null)" != 1 ] || export NEEV_ADB_ROOT=1
 CMD_FILE=/dev/null
 if mkdir "$LIVE" 2>/dev/null && [ ! -L "$LIVE" ]; then
     CMD_FILE="$LIVE/commands"
@@ -265,13 +234,22 @@ until same_daemon && listener_owned; do
     fi
     sleep 1; n=$((n+1))
 done
+echo "$AP_IP" > endpoint
 report LISTENING
 notice '무선 ADB 준비됨: Mac에서 연결하세요'
+checked=$(uptime_s) || { finish CLOCK_FAILED; exit 1; }
 while :; do
     [ ! -f stop ] || { finish STOPPED; break; }
     same_daemon || { finish DAEMON_EXITED; break; }
     if ! read -r live < "/sys/class/net/$IFACE/ifindex" || [ "$live" != "$INDEX" ] || ! ap_addr "$IFACE"; then
         finish DONGLE_REMOVED; break
+    fi
+    # A WLAN may leave AP mode while retaining the address. End only our own
+    # listener, even if it is still responding to an authorized client.
+    now=$(uptime_s) || { finish CLOCK_FAILED; break; }
+    if [ $((now-checked)) -ge 10 ]; then
+        projection_ready "$IFACE" || { finish AP_ENDED; break; }
+        checked=$now
     fi
     sleep 2
 done
