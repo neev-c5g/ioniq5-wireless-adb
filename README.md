@@ -12,7 +12,7 @@ NEMESIS용 무선 ADB 제어 앱의 개발 소스입니다. 앱 아이콘으로 
 - NEMESIS의 ADB(순정 adbd, 5555 포트)와는 같은 포트를 쓰므로 동시에 켤 수 없습니다.
 - 예전의 자체 USB Wi-Fi AP 기능은 뺐습니다. AP는 무선 CarPlay·Android Auto 모드가 띄운 것을 씁니다.
 
-대상: 국내 아이오닉 5 `NEEV.KOR.0000.V039.001.260902`, NEMESIS 1.17.3에서 동작 확인.
+대상: 국내 아이오닉 5 `NEEV.KOR.0000.V039.001.260902`, NEEV NEMESIS 1.18.0에서 동작 확인. 다른 NEMESIS 버전에서는 100% 호환을 보장하지 않습니다.
 
 검사: `sh tests/run.sh`
 
